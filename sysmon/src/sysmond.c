@@ -9,6 +9,7 @@
 #include <string.h>
 #include <errno.h>
 #include <pthread.h>
+#include <mqueue.h>
 
 #include <config.h>
 #include <sysmon_ipc.h>
@@ -19,33 +20,28 @@ MemData md;
 CpuData cd;
 ProcData pd;
 
-static __thread int status;
-static __thread int counter;
+mqd_t mem_mqd;
+mqd_t cpu_mqd;
+mqd_t proc_mqd;
 
+struct mq_attr mem_mq_attr = {.mq_maxmsg = MAX_MESSAGES, .mq_msgsize = sizeof(md)};
+struct mq_attr cpu_mq_attr = {.mq_maxmsg = MAX_MESSAGES, .mq_msgsize = sizeof(cd)};
+struct mq_attr proc_mq_attr = {.mq_maxmsg = MAX_MESSAGES, .mq_msgsize = sizeof(pd)};
+
+unsigned int mem_prio;
+unsigned int cpu_prio;
+unsigned int proc_prio; 
 
 static pid_t mem_pid = -1;
 static pid_t cpu_pid = -1;
 static pid_t proc_pid = -1;
 
-int mem_fds[2];
 static int mem_fd = -1;
 static int cpu_fd = -1;
 static int proc_fd = -1;
 
 pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
-
-// char logger[256] = { 0 };
-
-typedef struct Logger {
-    char mem_log[256];
-    char cpu_log[256];
-    char proc_log[256];
-} Logger;
-
-
-Logger logger = { 0 };
-
 
 void handle_shutdown() {
     running = 0;
@@ -62,8 +58,8 @@ void handle_shutdown() {
     if(cpu_fd != -1) { close(cpu_fd); }
     if(proc_fd != -1) { close(proc_fd); }
        
-    unlink(CPU_FIFO_PATH);
-    unlink(PROC_FIFO_PATH);
+    // unlink(CPU_FIFO_PATH);
+    // unlink(PROC_FIFO_PATH);
 
 }
 
@@ -101,43 +97,6 @@ void notify_main() {
     pthread_mutex_unlock(&lock);
 }
 
-void print_log() {
-
-    if (logger.mem_log[0] != '\0') {
-        printf("[LOG]: %s\n", logger.mem_log);
-    }
-
-    if (logger.cpu_log[0] != '\0') {
-        printf("[LOG]: %s\n", logger.cpu_log);
-    }
-
-    if (logger.proc_log[0] != '\0') {
-        printf("[LOG]: %s\n", logger.proc_log);
-    }
-}
-
-void log_add(char *sensor_name, int sensor_pid,int status, int counter) {
-
-    pthread_mutex_lock(&lock);
-
-    if (strcmp(sensor_name, "mem_sensor") == 0) {
-        snprintf(logger.mem_log, sizeof(logger.mem_log), "%s (pid: %d) exited with code %d, Restart count: %d", 
-            sensor_name, sensor_pid, status, counter);
-    }
-
-    if (strcmp(sensor_name, "cpu_sensor") == 0) {
-        snprintf(logger.cpu_log, sizeof(logger.cpu_log), "%s (pid: %d) exited with code %d, Restart count: %d", 
-            sensor_name, sensor_pid, status, counter);
-    }
-
-    if (strcmp(sensor_name, "proc_sensor") == 0) {
-        snprintf(logger.proc_log, sizeof(logger.proc_log), "%s (pid: %d) exited with code %d, Restart count: %d", 
-            sensor_name, sensor_pid, status, counter);
-    }
-
-    pthread_mutex_unlock(&lock);
-}
-
 // Creation of sensors
 int create_mem_sensor() {
     mem_pid = fork();
@@ -147,8 +106,6 @@ int create_mem_sensor() {
     }
 
     if (mem_pid == 0) {
-
-        close(mem_fds[0]);
         if(cpu_fd != -1) {
             close(cpu_fd);
         }
@@ -156,18 +113,12 @@ int create_mem_sensor() {
             close(proc_fd);
         }
 
-        char fd_mem_str[16];
-        snprintf(fd_mem_str, sizeof(fd_mem_str), "%d", mem_fds[1]);
-
-        char *argv[] = {"./bin/mem_sensor", fd_mem_str, NULL};
+        char *argv[] = {"./bin/mem_sensor", NULL};
         execve("./bin/mem_sensor", argv, NULL);
 
         // Only reached if execve fails
         perror("execve mem sensor");
         exit(EXIT_FAILURE);
-    } else {
-        close(mem_fds[1]);
-        mem_fd = mem_fds[0];
     }
 
     return 0;
@@ -233,21 +184,10 @@ int create_proc_sensor() {
 // Threads functions
 void* mem_reading() {
     while (running) {
-        if( read(mem_fds[0], &md, sizeof(md)) == 0) {
-            if(! running) {
-                break;
-            }
-            counter++;
-            waitpid(mem_pid, &status, 0); 
-            log_add("mem_sensor", mem_pid, status, counter);
-
-            close(mem_fds[0]);
-            if(pipe(mem_fds) == -1) {
-                perror("pipe");
-                break;
-            }
-            create_mem_sensor();
-        } 
+        if(mq_receive(mem_mqd, (char*)&md, mem_mq_attr.mq_msgsize, &mem_prio) == -1) {
+            perror("mq_receive");
+            exit(EXIT_FAILURE);
+        }
         notify_main();
     }
 
@@ -258,18 +198,10 @@ void* mem_reading() {
 
 void* cpu_reading() {
     while (running) {
-        if( read(cpu_fd, &cd, sizeof(cd)) == 0) {
-            if(! running) {
-                break;
-            }
-            counter++;
-            waitpid(cpu_pid, &status, 0); 
-            log_add("cpu_sensor", cpu_pid, status, counter);
-            create_cpu_sensor();
-            int old_fd = cpu_fd;
-            cpu_fd = open(CPU_FIFO_PATH, O_RDONLY);
-            close(old_fd);
-        } 
+        if(mq_receive(cpu_mqd, (char*)&cd, cpu_mq_attr.mq_msgsize, &cpu_prio) == -1) {
+            perror("mq_receive");
+            exit(EXIT_FAILURE);
+        }
         notify_main();
     }
 
@@ -280,17 +212,9 @@ void* cpu_reading() {
 
 void* proc_reading() {
     while (running) {
-        if ( read(proc_fd, &pd, sizeof(pd)) == 0) {
-            if(! running) {
-                break;
-            }
-            counter++;
-            waitpid(proc_pid, &status, 0); 
-            log_add("proc_sensor", proc_pid, status, counter);
-            create_proc_sensor();
-            int old_fd = proc_fd;
-            proc_fd = open(PROC_FIFO_PATH, O_RDONLY);
-            close(old_fd);
+        if(mq_receive(proc_mqd, (char*)&pd, proc_mq_attr.mq_msgsize, &proc_prio) == -1) {
+            perror("mq_receive");
+            exit(EXIT_FAILURE);
         }
         notify_main();
     }
@@ -307,17 +231,13 @@ int main(void) {
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGTERM, &sa, NULL);
 
-    if(pipe(mem_fds) == -1) {
-        perror("pipe");
-        return EXIT_FAILURE;
-    }
+    mq_unlink(MEM_QUEUE_NAME);
+    mq_unlink(CPU_QUEUE_NAME);
+    mq_unlink(PROC_QUEUE_NAME);
 
-    if(mkfifo(CPU_FIFO_PATH, 0666) == -1 && errno != EEXIST) {
-        perror("mkfifo cpu");
-    }
-    if(mkfifo(PROC_FIFO_PATH, 0666) == -1 && errno != EEXIST) {
-        perror("mkfifo proc");
-    }
+    mem_mqd = mq_open(MEM_QUEUE_NAME, O_CREAT | O_RDONLY, 0666, &mem_mq_attr);
+    cpu_mqd = mq_open(CPU_QUEUE_NAME, O_CREAT | O_RDONLY, 0666, &cpu_mq_attr);
+    proc_mqd = mq_open(PROC_QUEUE_NAME, O_CREAT | O_RDONLY, 0666, &proc_mq_attr);
 
     // Mem sensor
     create_mem_sensor();
@@ -327,13 +247,6 @@ int main(void) {
 
     // Proc sensor
     create_proc_sensor();
-
-    cpu_fd = open(CPU_FIFO_PATH, O_RDONLY);
-    proc_fd = open(PROC_FIFO_PATH, O_RDONLY);
-    if (cpu_fd == -1 || proc_fd == -1) {
-        perror("open fifo");
-        handle_shutdown(0);
-    }
 
     pthread_t mem_read;
     pthread_t cpu_read;
@@ -347,7 +260,6 @@ int main(void) {
     while(running) {
         pthread_cond_wait(&cond, &lock);
         print_dashboard();
-        print_log();
     }
     pthread_mutex_unlock(&lock);
 

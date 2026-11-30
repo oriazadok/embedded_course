@@ -17,7 +17,7 @@ int main(void) {
     CpuData cd;
     double load1, load5, load15;
 
-    mqd = mqd_open(CPU_QUEUE_NAME, O_WRONLY);
+    mqd = mq_open(CPU_QUEUE_NAME, O_WRONLY);
     
     while (1) {
         // Open the cpu info file
@@ -45,16 +45,13 @@ int main(void) {
             prio = 10;
         }
 
-         if(mq_send(mqd, cd, sizeof(cd), prio) == -1) {
+         if(mq_send(mqd, (char*)&cd, sizeof(cd), prio) == -1) {
             perror("mq_send");
             exit(EXIT_FAILURE);
         }
         
         sleep(CPU_INTERVAL);
     }
-
-    close(cpu_fd);
-
 
     return 0;
 }
