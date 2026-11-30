@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <fcntl.h> 
 #include <unistd.h>
+#include <signal.h>
 #include <mqueue.h>
 
 #include <config.h>
@@ -9,7 +10,17 @@
 
 #define CPUINFO_PATH "/proc/loadavg"
 
+static int running = 1;
+
+static void handle_sigterm() {
+    running = 0;
+}
+
 int main(void) {
+
+    struct sigaction sa = { 0 };
+    sa.sa_handler = handle_sigterm;
+    sigaction(SIGTERM, &sa, NULL);
     
     mqd_t mqd;
     unsigned int prio = 1;
@@ -18,8 +29,12 @@ int main(void) {
     double load1, load5, load15;
 
     mqd = mq_open(CPU_QUEUE_NAME, O_WRONLY);
+    if(mqd == (mqd_t)-1) {
+        perror("mq_open");
+        return EXIT_FAILURE;
+    }
     
-    while (1) {
+    while (running) {
         // Open the cpu info file
         FILE *input = fopen(CPUINFO_PATH, "r");
         if (input == NULL) {
@@ -52,6 +67,8 @@ int main(void) {
         
         sleep(CPU_INTERVAL);
     }
+
+    mq_close(mqd);
 
     return 0;
 }

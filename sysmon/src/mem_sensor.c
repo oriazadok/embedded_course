@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <signal.h>
 #include <mqueue.h>
 
 #include <config.h>
@@ -9,7 +10,17 @@
 
 #define MEMINFO_PATH "/proc/meminfo"
 
+static int running = 1;
+
+static void handle_sigterm() {
+    running = 0;
+}
+
 int main() {
+
+    struct sigaction sa = { 0 };
+    sa.sa_handler = handle_sigterm;
+    sigaction(SIGTERM, &sa, NULL);
     
     mqd_t mqd;
     unsigned int prio = 1;
@@ -20,8 +31,12 @@ int main() {
     unsigned long value;
     
     mqd = mq_open(MEM_QUEUE_NAME, O_WRONLY);
+    if(mqd == (mqd_t)-1) {
+        perror("mq_open");
+        return EXIT_FAILURE;
+    }
     
-    while (1) {
+    while (running) {
         // Open the mem info file
         FILE *input = fopen(MEMINFO_PATH, "r");
         if (input == NULL) {
@@ -61,6 +76,7 @@ int main() {
         sleep(MEM_INTERVAL);
     }
 
+    mq_close(mqd);
 
     return 0;
 }
