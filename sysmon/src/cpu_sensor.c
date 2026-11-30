@@ -56,9 +56,7 @@ int main(void) {
         cd.load5 = load5;
         cd.load15 = load15;
 
-        if (cd.load1 > 1.50) {
-            prio = 10;
-        }
+        prio = cd.load1 > 1.50 ? 10 : 1;
 
          if(mq_send(mqd, (char*)&cd, sizeof(cd), prio) == -1) {
             perror("mq_send");

@@ -36,12 +36,14 @@ static pid_t mem_pid = -1;
 static pid_t cpu_pid = -1;
 static pid_t proc_pid = -1;
 
-static int mem_fd = -1;
-static int cpu_fd = -1;
-static int proc_fd = -1;
-
 pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+
+void close_read_queues() {
+    mq_close(mem_mqd);
+    mq_close(cpu_mqd);
+    mq_close(proc_mqd);
+}
 
 void handle_shutdown() {
     running = 0;
@@ -54,13 +56,13 @@ void handle_shutdown() {
     if(cpu_pid > 0) { waitpid(cpu_pid, NULL, 0); }
     if(proc_pid > 0) { waitpid(proc_pid, NULL, 0); }
 
-    if(mem_fd != -1) { close(mem_fd); }
-    if(cpu_fd != -1) { close(cpu_fd); }
-    if(proc_fd != -1) { close(proc_fd); }
-       
-    // unlink(CPU_FIFO_PATH);
-    // unlink(PROC_FIFO_PATH);
+    close_read_queues();
 
+    mq_unlink(MEM_QUEUE_NAME);
+    mq_unlink(CPU_QUEUE_NAME);
+    mq_unlink(PROC_QUEUE_NAME);
+
+    _exit(0);
 }
 
 void print_dashboard() {
@@ -70,19 +72,19 @@ void print_dashboard() {
     printf("       SYSTEM MONITOR REPORT     \n");
     printf("=================================\n");
 
-    printf("\n[MEMORY]\n");
+    printf("\n[MEMORY] (pid: %d, priority: %d)\n", mem_pid, mem_prio);
     printf("  Total:      %ld KB\n", md.mem_total);
     printf("  Free:       %ld KB\n", md.mem_free );
     printf("  Available:  %ld KB\n", md.mem_avail);
     printf("  Swap total: %ld KB\n", md.swap_total);
     printf("  Swap free:  %ld KB\n", md.swap_free);
 
-    printf("\n[CPU LOAD]\n");
+    printf("\n[CPU LOAD] (pid: %d, priority: %d)\n", cpu_pid, cpu_prio);
     printf("  1 min:  %.2f\n", cd.load1);
     printf("  5 min:  %.2f\n", cd.load5);
     printf("  15 min: %.2f\n", cd.load15);
 
-    printf("\n[PROCESSES]\n");
+    printf("\n[PROCESSES] (pid: %d, priority: %d)\n", proc_pid, proc_prio);
     printf("  Total:  %d\n", pd.total_procs);
 
     printf("\n=================================\n");
@@ -106,12 +108,8 @@ int create_mem_sensor() {
     }
 
     if (mem_pid == 0) {
-        if(cpu_fd != -1) {
-            close(cpu_fd);
-        }
-        if(proc_fd != -1) {
-            close(proc_fd);
-        }
+
+        close_read_queues();
 
         char *argv[] = {"./bin/mem_sensor", NULL};
         execve("./bin/mem_sensor", argv, NULL);
@@ -133,14 +131,7 @@ int create_cpu_sensor() {
 
     if (cpu_pid == 0) {
 
-        close(mem_fd);
-        if(cpu_fd != -1) {
-            close(cpu_fd);
-        }
-        if(proc_fd != -1) {
-            close(proc_fd);
-        }
-
+        close_read_queues();
 
         char *argv[] = {"./bin/cpu_sensor", NULL};
         execve("./bin/cpu_sensor", argv, NULL);
@@ -162,13 +153,7 @@ int create_proc_sensor() {
 
     if (proc_pid == 0) {
 
-        close(mem_fd);
-        if(cpu_fd != -1) {
-            close(cpu_fd);
-        }
-        if(proc_fd != -1) {
-            close(proc_fd);
-        }
+        close_read_queues();
 
         char *argv[] = {"./bin/proc_sensor", NULL};
         execve("./bin/proc_sensor", argv, NULL);
@@ -266,6 +251,12 @@ int main(void) {
     pthread_join(mem_read, NULL);
     pthread_join(cpu_read, NULL);
     pthread_join(proc_read, NULL);
+
+    close_read_queues();
+
+    mq_unlink(MEM_QUEUE_NAME);
+    mq_unlink(CPU_QUEUE_NAME);
+    mq_unlink(PROC_QUEUE_NAME);
 
     return 0;
 }
