@@ -2,21 +2,24 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <mqueue/h>
 
 #include <config.h>
 #include <sysmon_ipc.h>
 
 #define MEMINFO_PATH "/proc/meminfo"
 
-MemData md;
-
 int main(int argc, char *argv[]) {
-
-    int fd = argc == 2 ? atoi(argv[1]) : STDOUT_FILENO;
+    
+    mqd_t mqd;
+    unsigned int prio = 1;
+    
+    MemData md;
     char line[256];
     char key[64];
     unsigned long value;
-
+    
+    mqd = mqd_open(MEM_QUEUE_NAME, O_WRONLY);
     
     while (1) {
         // Open the mem info file
@@ -50,7 +53,10 @@ int main(int argc, char *argv[]) {
         // Clean up
         fclose(input);
 
-        write(fd, &md, sizeof(md));
+        if(mq_send(mqd, md, sizeof(md), prio) == -1) {
+            perror("mq_send");
+            exit(EXIT_FAILURE);
+        }
 
         sleep(MEM_INTERVAL);
     }

@@ -4,16 +4,23 @@
 #include <unistd.h>
 #include <dirent.h>
 #include <regex.h>
+#include <mqueue.h>
 
 #include <config.h>
 #include <sysmon_ipc.h>
 
 #define PROCFS_PATH "/proc"
 
-ProcData pd;
 
 int main(void) {
+
+    mqd_t mqd;
+    unsigned int prio = 1;
+    
+    ProcData pd;
     regex_t regex;
+
+    mqd = mqd_open(PROC_QUEUE_NAME, O_WRONLY);
 
     // Compile regex to match numeric directories names
     if(regcomp(&regex, "^[0-9]+$", REG_EXTENDED) != 0) {
@@ -46,7 +53,10 @@ int main(void) {
         
         pd.total_procs = process_count;
 
-        write(proc_fd, &pd, sizeof(pd));
+         if(mq_send(mqd, pd, sizeof(pd), prio) == -1) {
+            perror("mq_send");
+            exit(EXIT_FAILURE);
+        }
 
         sleep(PROC_INTERVAL);
     }

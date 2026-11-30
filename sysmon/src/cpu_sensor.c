@@ -2,17 +2,22 @@
 #include <stdlib.h>
 #include <fcntl.h> 
 #include <unistd.h>
+#include <mqueue.h>
 
 #include <config.h>
 #include <sysmon_ipc.h>
 
 #define CPUINFO_PATH "/proc/loadavg"
 
-CpuData cd;
-
 int main(void) {
+    
+    mqd_t mqd;
+    unsigned int prio = 1;
+    
+    CpuData cd;
     double load1, load5, load15;
-    int cpu_fd = open(CPU_FIFO_PATH, O_WRONLY);
+
+    mqd = mqd_open(CPU_QUEUE_NAME, O_WRONLY);
     
     while (1) {
         // Open the cpu info file
@@ -35,9 +40,16 @@ int main(void) {
         cd.load1 = load1;
         cd.load5 = load5;
         cd.load15 = load15;
-        
-        write(cpu_fd, &cd, sizeof(cd));
 
+        if (cd.load1 > 1.50) {
+            prio = 10;
+        }
+
+         if(mq_send(mqd, cd, sizeof(cd), prio) == -1) {
+            perror("mq_send");
+            exit(EXIT_FAILURE);
+        }
+        
         sleep(CPU_INTERVAL);
     }
 

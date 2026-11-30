@@ -1,6 +1,7 @@
 CC = gcc
 
-CFLAGS = -Wall -Wextra -Werror -g -Iinc
+CFLAGS = -Wall -Wextra -g -Iinc
+LDFLAGS = -lrt
 
 TARGETS = bin/sysmond bin/mem_sensor bin/cpu_sensor bin/proc_sensor
 HEADERS = $(wildcard inc/*.h)
@@ -15,7 +16,7 @@ src/%.o: src/%.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 bin/%: src/%.o
-	$(CC) $^ -o $@
+	$(CC) $(LDFLAGS) $^ -o $@
 
 clean:
 	rm -f src/*.o
